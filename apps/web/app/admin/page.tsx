@@ -1,9 +1,13 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useDialogFocus } from "../use-dialog-focus";
 import { X, Plus, ArrowLeft } from "lucide-react";
+import type { Variant } from "../variant";
 type Product = {
+  revision: number;
+  jan: string;
+  variants: Variant[];
   id: string;
   name: string;
   description: string;
@@ -16,13 +20,20 @@ type Product = {
 type Order = {
   id: string;
   customer: { name: string; phone: string; address: string };
-  items: { name: string; quantity: number }[];
+  items: {
+    name: string;
+    quantity: number;
+    sku?: string;
+    label?: string;
+    jan?: string;
+  }[];
   total: number;
   status: string;
   createdAt: string;
 };
 const money = (n: number) => `¥${(n / 100).toFixed(2)}`;
 export default function Admin() {
+  const nextKey = useRef(0);
   const [token, setToken] = useState(""),
     [authorized, setAuthorized] = useState(false),
     [tab, setTab] = useState("products"),
@@ -30,7 +41,12 @@ export default function Admin() {
     [orders, setOrders] = useState<Order[]>([]),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [editing, setEditing] = useState<Partial<Product> | null>(null);
+    [editing, beginEdit] = useState<Partial<Product> | null>(null);
+  const [rows, setRows] = useState<(Partial<Variant> & { key: string })[]>([]);
+  function setEditing(p: Partial<Product> | null) {
+    setRows((p?.variants || []).map((v, i) => ({ ...v, key: String(i) })));
+    beginEdit(p);
+  }
   useDialogFocus(Boolean(editing));
   async function request(path: string, method = "GET", body?: unknown) {
     const r = await fetch("/api/admin/" + path, {
@@ -65,6 +81,13 @@ export default function Admin() {
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
+    const variants = rows.map((r) => ({
+      sku: String(form.get("sku" + r.key)),
+      jan: String(form.get("jan" + r.key)),
+      label: String(form.get("label" + r.key)),
+      price: Math.round(Number(form.get("price" + r.key)) * 100),
+      stock: Number(form.get("stock" + r.key)),
+    }));
     const price = Number(form.get("price"));
     await act(async () => {
       await request(
@@ -74,8 +97,13 @@ export default function Admin() {
           name: form.get("name"),
           description: form.get("description"),
           category: form.get("category"),
-          price: Math.round(price * 100),
-          stock: Number(form.get("stock")),
+          revision: editing?.revision,
+          jan: form.get("jan"),
+          variants,
+          price: variants.length
+            ? Math.min(...variants.map((v) => v.price))
+            : Math.round(price * 100),
+          stock: variants.length ? 0 : Number(form.get("stock")),
           image: form.get("image"),
           active: form.get("active") === "on",
         },
@@ -197,7 +225,13 @@ export default function Admin() {
             <tbody>
               {products.map((p) => (
                 <tr key={p.id}>
-                  <td>{p.name}</td>
+                  <td>
+                    {p.name}
+                    {p.jan && <small> · {p.jan}</small>}
+                    {p.variants.length > 0 && (
+                      <small> · {p.variants.length} 个规格</small>
+                    )}
+                  </td>
                   <td>{p.category}</td>
                   <td>{money(p.price)}</td>
                   <td>{p.stock}</td>
@@ -212,6 +246,7 @@ export default function Admin() {
                         void act(async () => {
                           await request(`products/${p.id}`, "PATCH", {
                             active: !p.active,
+                            revision: p.revision,
                           });
                           await refresh();
                         })
@@ -252,7 +287,7 @@ export default function Admin() {
                   <td>
                     {o.items.map((i, n) => (
                       <div key={n}>
-                        {i.name} × {i.quantity}
+                        {i.name} {i.label} {i.sku} {i.jan} × {i.quantity}
                       </div>
                     ))}
                   </td>
@@ -335,32 +370,138 @@ export default function Admin() {
                 defaultValue={editing.description}
               />
             </label>
-            <div className="form-row">
-              <label>
-                售价（元）
-                <input
-                  name="price"
-                  type="number"
-                  required
-                  min="0.01"
-                  max="1000000"
-                  step="0.01"
-                  defaultValue={editing.price ? editing.price / 100 : undefined}
-                />
-              </label>
-              <label>
-                库存
-                <input
-                  name="stock"
-                  type="number"
-                  required
-                  min="0"
-                  max="100000"
-                  step="1"
-                  defaultValue={editing.stock}
-                />
-              </label>
-            </div>
+            <label>
+              商品 JAN（选填）
+              <input
+                inputMode="numeric"
+                name="jan"
+                maxLength={13}
+                defaultValue={editing.jan}
+                placeholder="8 位或 13 位条码"
+              />
+            </label>
+            <h3>规格与库存</h3>
+            {rows.map((v, i) => (
+              <fieldset className="sku-edit" key={v.key}>
+                <legend>规格 {i + 1}</legend>
+                <div className="form-row">
+                  <label>
+                    SKU 编码
+                    <input
+                      name={"sku" + v.key}
+                      required
+                      maxLength={64}
+                      defaultValue={v.sku}
+                    />
+                  </label>
+                  <label>
+                    规格名称
+                    <input
+                      name={"label" + v.key}
+                      required
+                      maxLength={80}
+                      defaultValue={v.label}
+                      placeholder="例如 30 粒装"
+                    />
+                  </label>
+                </div>
+                <label>
+                  规格 JAN（选填）
+                  <input
+                    name={"jan" + v.key}
+                    inputMode="numeric"
+                    maxLength={13}
+                    defaultValue={v.jan}
+                  />
+                </label>
+                <div className="form-row">
+                  <label>
+                    售价（元）
+                    <input
+                      name={"price" + v.key}
+                      type="number"
+                      min=".01"
+                      max="1000000"
+                      step=".01"
+                      required
+                      defaultValue={v.price ? v.price / 100 : undefined}
+                    />
+                  </label>
+                  <label>
+                    库存
+                    <input
+                      name={"stock" + v.key}
+                      type="number"
+                      min="0"
+                      max="100000"
+                      required
+                      defaultValue={v.stock}
+                    />
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRows(rows.filter((x) => x.key !== v.key))}
+                >
+                  移除此规格
+                </button>
+              </fieldset>
+            ))}
+            <button
+              type="button"
+              className="sku-new"
+              disabled={busy || rows.length >= 50}
+              onClick={() =>
+                setRows([
+                  ...rows,
+                  {
+                    key: "new" + ++nextKey.current,
+                    stock:
+                      !rows.length && !editing?.variants?.length
+                        ? (editing?.stock ?? 0)
+                        : 0,
+                    price:
+                      !rows.length && !editing?.variants?.length
+                        ? editing?.price
+                        : undefined,
+                  },
+                ])
+              }
+            >
+              添加规格
+            </button>
+            {rows.length ? (
+              <p>商品显示最低售价，库存为各规格之和。请按规格填写实际库存。</p>
+            ) : (
+              <div className="form-row">
+                <label>
+                  售价（元）
+                  <input
+                    name="price"
+                    type="number"
+                    required
+                    min="0.01"
+                    max="1000000"
+                    step="0.01"
+                    defaultValue={
+                      editing.price ? editing.price / 100 : undefined
+                    }
+                  />
+                </label>
+                <label>
+                  库存
+                  <input
+                    name="stock"
+                    type="number"
+                    required
+                    min="0"
+                    max="100000"
+                    step="1"
+                    defaultValue={editing.stock}
+                  />
+                </label>
+              </div>
+            )}
             <div className="form-row">
               <label>
                 分类

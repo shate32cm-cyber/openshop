@@ -15,7 +15,12 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useDialogFocus } from "./use-dialog-focus";
+import type { Variant } from "./variant";
 type Product = {
+  jan: string;
+  variants: Variant[];
+  sku?: string;
+  productId?: string;
   id: string;
   name: string;
   description: string;
@@ -26,12 +31,22 @@ type Product = {
 };
 type Cart = Record<string, number>;
 const money = (n: number) => `¥${(n / 100).toFixed(2)}`;
+function choice(p: Product, v: Variant): Product {
+  return {
+    ...p,
+    ...v,
+    name: p.name + " · " + v.label,
+    productId: p.id,
+    id: JSON.stringify([p.id, v.sku]),
+  };
+}
 export default function Store() {
   const [products, setProducts] = useState<Product[]>([]),
     [cart, setCart] = useState<Cart>({}),
     [ready, setReady] = useState(false),
     [category, setCategory] = useState("全部好物"),
     [query, setQuery] = useState(""),
+    [sku, select] = useState(""),
     [detail, setDetail] = useState<Product | null>(null),
     [drawer, setDrawer] = useState(false),
     [checkout, setCheckout] = useState(false),
@@ -92,13 +107,35 @@ export default function Store() {
       window.removeEventListener("keydown", onKey);
     };
   }, [detail, drawer, busy]);
-  const lines = products.filter((p) => cart[p.id]),
+  const selected = detail?.variants.find((v) => v.sku === sku);
+  const current = detail && selected ? choice(detail, selected) : detail;
+  function show(p: Product) {
+    const v =
+      p.variants.find(
+        (x) => [x.sku, x.jan].includes(query.trim()) && query.trim(),
+      ) ||
+      p.variants.find((x) => x.stock) ||
+      p.variants[0];
+    select(v?.sku || "");
+    setDetail(p);
+  }
+  const lines = products
+      .flatMap((p) =>
+        p.variants.length ? p.variants.map((v) => choice(p, v)) : [p],
+      )
+      .filter((p) => cart[p.id]),
+    missing = Object.keys(cart).filter((k) => !lines.some((x) => x.id === k)),
+    invalid = missing.length > 0 || lines.some((x) => cart[x.id] > x.stock),
     total = lines.reduce((s, p) => s + p.price * cart[p.id], 0),
     count = Object.values(cart).reduce((s, n) => s + n, 0),
     visible = products.filter(
       (p) =>
         (category === "全部好物" || p.category === category) &&
-        p.name.includes(query),
+        [
+          p.name,
+          p.jan,
+          ...p.variants.flatMap((v) => [v.sku, v.jan, v.label]),
+        ].some((x) => x.toLowerCase().includes(query.trim().toLowerCase())),
     );
   function change(p: Product, n: number) {
     setCart((c) => {
@@ -119,7 +156,7 @@ export default function Store() {
   }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || invalid || !lines.length) return;
     setBusy(true);
     setError("");
     const f = new FormData(e.currentTarget);
@@ -133,14 +170,19 @@ export default function Store() {
             phone: f.get("phone"),
             address: f.get("address"),
           },
-          items: Object.entries(cart).map(([productId, quantity]) => ({
-            productId,
-            quantity,
+          items: lines.map((p) => ({
+            productId: p.productId || p.id,
+            sku: p.sku,
+            expectedPrice: p.price,
+            quantity: cart[p.id],
           })),
         }),
       });
       const data = await r.json();
-      if (!r.ok) throw Error(data.error || "下单失败");
+      if (!r.ok) {
+        if (r.status === 409) void load();
+        throw Error(data.error || "下单失败");
+      }
       setOrder(data);
       setCart({});
       setCheckout(false);
@@ -282,7 +324,7 @@ export default function Store() {
               <Search size={17} />
               <input
                 aria-label="搜索商品"
-                placeholder="寻找心仪的好物"
+                placeholder="搜索商品、JAN 或 SKU"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -310,7 +352,7 @@ export default function Store() {
                 <article className="product" key={p.id}>
                   <button
                     className={`product-image tone-${i % 3}`}
-                    onClick={() => setDetail(p)}
+                    onClick={() => show(p)}
                     aria-label={`查看${p.name}`}
                   >
                     <img src={p.image} alt={p.name} />
@@ -322,19 +364,23 @@ export default function Store() {
                   <div className="product-info">
                     <div>
                       <small>{p.category}</small>
-                      <button
-                        className="product-title"
-                        onClick={() => setDetail(p)}
-                      >
+                      <button className="product-title" onClick={() => show(p)}>
                         {p.name}
                       </button>
-                      <strong>{money(p.price)}</strong>
+                      <strong>
+                        {money(p.price)}
+                        {p.variants.length > 0 ? " 起" : ""}
+                      </strong>
                     </div>
                     <button
                       className="add"
                       disabled={!p.stock}
-                      onClick={() => add(p)}
-                      aria-label={`加入购物袋：${p.name}`}
+                      onClick={() => (p.variants.length ? show(p) : add(p))}
+                      aria-label={
+                        p.variants.length
+                          ? "选择规格 " + p.name
+                          : "加入购物袋：" + p.name
+                      }
                     >
                       <Plus size={20} />
                     </button>
@@ -374,7 +420,7 @@ export default function Store() {
           {notice}
         </div>
       )}
-      {detail && (
+      {detail && current && (
         <div className="overlay" onClick={() => setDetail(null)}>
           <section
             className="detail modal"
@@ -396,14 +442,29 @@ export default function Store() {
               <p className="eyebrow">{detail.category}</p>
               <h2>{detail.name}</h2>
               <p>{detail.description}</p>
-              <strong className="detail-price">{money(detail.price)}</strong>
-              <p className="muted">库存 {detail.stock} 件 · 全国包邮</p>
+              {detail.variants.length > 0 && (
+                <div className="sku-options" role="group" aria-label="选择规格">
+                  {detail.variants.map((v) => (
+                    <button
+                      key={v.sku}
+                      aria-pressed={sku === v.sku}
+                      onClick={() => select(v.sku)}
+                    >
+                      {v.label}
+                      {v.stock ? "" : " · 售罄"}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {current.jan && <p>JAN {current.jan}</p>}
+              <strong className="detail-price">{money(current.price)}</strong>
+              <p className="muted">库存 {current.stock} 件 · 全国包邮</p>
               <button
                 className="primary"
-                disabled={!detail.stock}
-                onClick={() => add(detail)}
+                disabled={!current.stock}
+                onClick={() => add(current)}
               >
-                {detail.stock ? "加入购物袋" : "暂时售罄"}
+                {current.stock ? "加入购物袋" : "暂时售罄"}
                 <ShoppingBag size={18} />
               </button>
             </div>
@@ -501,12 +562,18 @@ export default function Store() {
                   <span>应付金额（模拟）</span>
                   <strong>{money(total)}</strong>
                 </div>
+                {invalid && (
+                  <p className="error">请返回购物袋核对库存与规格。</p>
+                )}
                 {error && (
                   <p role="alert" className="error">
                     {error}
                   </p>
                 )}
-                <button className="primary wide" disabled={busy}>
+                <button
+                  className="primary wide"
+                  disabled={busy || invalid || !lines.length}
+                >
                   {busy ? "正在创建订单…" : "提交模拟订单"}
                   <ArrowRight size={18} />
                 </button>
@@ -522,6 +589,25 @@ export default function Store() {
             ) : (
               <>
                 <div className="cart-lines">
+                  {!!missing.length && (
+                    <p className="error">
+                      有商品已下架或规格变更，请移除失效项后重新选择。
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCart((c) =>
+                            Object.fromEntries(
+                              Object.entries(c).filter(
+                                ([k]) => !missing.includes(k),
+                              ),
+                            ),
+                          )
+                        }
+                      >
+                        移除失效项
+                      </button>
+                    </p>
+                  )}
                   {!lines.length ? (
                     <div className="empty">
                       <ShoppingBag size={40} />
@@ -540,7 +626,10 @@ export default function Store() {
                         <img src={p.image} alt={p.name} />
                         <div>
                           <h3>{p.name}</h3>
-                          <p>{money(p.price)}</p>
+                          <p>
+                            {money(p.price)}
+                            {p.stock < cart[p.id] ? " · 库存不足" : ""}
+                          </p>
                           <div className="quantity">
                             <button
                               aria-label={`减少${p.name}`}
@@ -584,6 +673,7 @@ export default function Store() {
                     <p className="muted">运费：包邮 · 当前为模拟结算</p>
                     <button
                       className="primary wide"
+                      disabled={invalid}
                       onClick={() => {
                         setCheckout(true);
                         setError("");

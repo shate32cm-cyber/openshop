@@ -1031,3 +1031,9 @@ footer p {
     font-size: 12px;
   }
 }
+.sku-options {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;}
+.sku-options button,.sku-new{padding:9px 13px;border:1px solid var(--green);border-radius:6px;overflow-wrap:anywhere;}
+.sku-options [aria-pressed=true]{color:white;background:var(--green)}
+.sku-edit{border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px;min-width:0}
+.sku-edit label{margin:8px 0;font-size:14px;min-width:0}
+.sku-edit button{color:#994331;margin:10px 0}

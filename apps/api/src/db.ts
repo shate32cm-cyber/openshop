@@ -23,4 +23,17 @@ export async function initialize() {
   await db.execute(
     sql`CREATE TABLE IF NOT EXISTS orders (id text PRIMARY KEY, merchant_id text NOT NULL REFERENCES merchants(id), customer jsonb NOT NULL, items jsonb NOT NULL, total integer NOT NULL, status text NOT NULL DEFAULT 'pending', created_at timestamptz NOT NULL DEFAULT now())`,
   );
+
+  await db.execute(
+    sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS jan text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0`,
+  );
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS product_skus (
+    sku text PRIMARY KEY,product_id text NOT NULL REFERENCES products(id),
+    label text NOT NULL,jan text NOT NULL DEFAULT '',price integer NOT NULL,
+    stock integer NOT NULL,position integer NOT NULL,
+    CONSTRAINT sku_label UNIQUE(product_id,label),
+    CONSTRAINT sku_values CHECK(price>0 AND stock>=0))`);
+  await db.execute(
+    sql`CREATE INDEX IF NOT EXISTS sku_parent ON product_skus(product_id)`,
+  );
 }
