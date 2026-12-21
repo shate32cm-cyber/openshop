@@ -1031,9 +1031,117 @@ footer p {
     font-size: 12px;
   }
 }
-.sku-options {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;}
-.sku-options button,.sku-new{padding:9px 13px;border:1px solid var(--green);border-radius:6px;overflow-wrap:anywhere;}
-.sku-options [aria-pressed=true]{color:white;background:var(--green)}
-.sku-edit{border:1px solid var(--line);border-radius:8px;margin:14px 0;padding:12px;min-width:0}
-.sku-edit label{margin:8px 0;font-size:14px;min-width:0}
-.sku-edit button{color:#994331;margin:10px 0}
+.sku-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.sku-options button,
+.sku-new {
+  padding: 9px 13px;
+  border: 1px solid var(--green);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.sku-options [aria-pressed="true"] {
+  color: white;
+  background: var(--green);
+}
+.sku-edit {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 14px 0;
+  padding: 12px;
+  min-width: 0;
+}
+.sku-edit label {
+  margin: 8px 0;
+  font-size: 14px;
+  min-width: 0;
+}
+.sku-edit button {
+  color: #994331;
+  margin: 10px 0;
+}
+
+.admin-nav,
+.port form,
+.port .line,
+.port .totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.port {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.port h2,
+.port h3,
+.port form,
+.port details {
+  margin: 1.4rem 0 0.7rem;
+}
+.port .line {
+  justify-content: space-between;
+  border-bottom: 1px solid #dfded6;
+  padding: 0.9rem 0;
+}
+.port .totals > div {
+  flex: 1 1 170px;
+  padding: 18px;
+  border-radius: 14px;
+  background: #f2f3ea;
+}
+.port .totals strong {
+  display: block;
+  font-size: 1.3rem;
+}
+.port input,
+.port select,
+.port button,
+.product-form select,
+.modal select {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid #d9dad3;
+  background: white;
+  border-radius: 9px;
+  padding: 10px;
+  color: inherit;
+  font: inherit;
+}
+.port button {
+  background: #24483c;
+  color: white;
+  margin: 3px;
+  cursor: pointer;
+}
+.port button:disabled {
+  opacity: 0.5;
+}
+.port summary {
+  cursor: pointer;
+}
+.port img {
+  object-fit: contain;
+}
+.port code {
+  user-select: all;
+}
+@media (max-width: 600px) {
+  .port form > * {
+    width: 100%;
+  }
+  .admin-nav {
+    gap: 5px;
+  }
+  .admin-nav button {
+    padding: 8px;
+  }
+  .admin-head {
+    flex-wrap: wrap;
+  }
+}

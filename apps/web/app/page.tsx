@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Member, nonce, type Session } from "./member";
+import { useEffect, useState, useRef } from "react";
 import {
   ArrowRight,
   ShoppingBag,
@@ -35,12 +36,28 @@ function choice(p: Product, v: Variant): Product {
   return {
     ...p,
     ...v,
+    image: v.photo || p.image,
     name: p.name + " · " + v.label,
     productId: p.id,
     id: JSON.stringify([p.id, v.sku]),
   };
 }
 export default function Store() {
+  const [session, login] = useState<Session | null>(null),
+    [profile, view] = useState(false),
+    [payment, pay] = useState("demo");
+  const [shipping, quote] = useState<{
+    key: string;
+    grams: number;
+    packing: number;
+    yen: number;
+    shipping: number;
+    total: number;
+    trial: boolean;
+    rate: number;
+  }>();
+  const [issue, problem] = useState("");
+  const ticket = useRef("");
   const [products, setProducts] = useState<Product[]>([]),
     [cart, setCart] = useState<Cart>({}),
     [ready, setReady] = useState(false),
@@ -54,7 +71,11 @@ export default function Store() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [order, setOrder] = useState<{ id: string; total: number } | null>(null);
+    [order, setOrder] = useState<{
+      id: string;
+      total: number;
+      status: string;
+    } | null>(null);
   useDialogFocus(Boolean(detail || drawer));
   async function load() {
     try {
@@ -154,17 +175,70 @@ export default function Store() {
     change(p, 1);
     setNotice("已加入购物袋");
   }
+  const payload = JSON.stringify(
+    lines.map((p) => ({
+      productId: p.productId || p.id,
+      sku: p.sku,
+      expectedPrice: p.price,
+      quantity: cart[p.id],
+    })),
+  );
+  const valid = shipping?.key === payload ? shipping : undefined;
+  useEffect(() => {
+    if (!drawer || invalid || payload === "[]") return;
+    let active = true;
+    problem("");
+    quote(undefined);
+    const timer = setTimeout(async () => {
+      try {
+        const r = await fetch("/api/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: JSON.parse(payload) }),
+        });
+        const d = await r.json();
+        if (!active) return;
+        if (!r.ok) throw Error(d.error || "报价失败");
+        quote({ ...d, key: payload });
+      } catch (e) {
+        if (active) problem((e as Error).message);
+      }
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [drawer, payload, invalid]);
+  useEffect(() => {
+    ticket.current = nonce();
+  }, [payload, payment, session]);
+  const shippingInfo = valid ? (
+    <p className="demo-note">
+      日本 EMS · 含包装 {valid.grams} g · {valid.yen} 日元 · 运费{" "}
+      {money(valid.shipping)}
+      <br />每 100 日元折 {valid.rate / 10000} 元{" "}
+      {valid.trial ? "（试算汇率）" : ""}
+    </p>
+  ) : (
+    <p className="error">{issue || "正在计算运费…"}</p>
+  );
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy || invalid || !lines.length) return;
+    if (busy || invalid || !valid || !lines.length) return;
     setBusy(true);
     setError("");
     const f = new FormData(e.currentTarget);
     try {
       const r = await fetch("/api/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(session ? { Authorization: "Bearer " + session.token } : {}),
+        },
         body: JSON.stringify({
+          payment,
+          nonce: ticket.current,
+          expected: valid.total,
           customer: {
             name: f.get("name"),
             phone: f.get("phone"),
@@ -180,7 +254,11 @@ export default function Store() {
       });
       const data = await r.json();
       if (!r.ok) {
-        if (r.status === 409) void load();
+        if (r.status === 409) {
+          quote(undefined);
+          problem("请重新打开购物袋获取报价");
+          void load();
+        }
         throw Error(data.error || "下单失败");
       }
       setOrder(data);
@@ -198,6 +276,16 @@ export default function Store() {
       <div className="announcement">
         把日子过成喜欢的样子 <span>·</span> 精选好物，用心相伴
       </div>
+      {profile && (
+        <Member
+          session={session}
+          update={(s) => {
+            login(s);
+            pay("demo");
+          }}
+          close={() => view(false)}
+        />
+      )}
       <header className="header">
         <Link href="/" className="brand">
           日常<span>好物</span>
@@ -219,6 +307,9 @@ export default function Store() {
           </button>
           <a href="#about">关于我们</a>
         </nav>
+        <button onClick={() => view(true)}>
+          {session ? "我的订单" : "会员登录"}
+        </button>
         <button
           className="bag-button"
           onClick={() => {
@@ -287,7 +378,7 @@ export default function Store() {
           <div>
             <Truck size={20} />
             <span>
-              全国包邮<small>每一份喜欢，安心送达</small>
+              EMS 直邮<small>整盒计重，500 g 起</small>
             </span>
           </div>
           <div>
@@ -437,7 +528,7 @@ export default function Store() {
             >
               <X />
             </button>
-            <img src={detail.image} alt={detail.name} />
+            <img src={current.image} alt={detail.name} />
             <div>
               <p className="eyebrow">{detail.category}</p>
               <h2>{detail.name}</h2>
@@ -458,7 +549,7 @@ export default function Store() {
               )}
               {current.jan && <p>JAN {current.jan}</p>}
               <strong className="detail-price">{money(current.price)}</strong>
-              <p className="muted">库存 {current.stock} 件 · 全国包邮</p>
+              <p className="muted">库存 {current.stock} 件 · EMS 直邮</p>
               <button
                 className="primary"
                 disabled={!current.stock}
@@ -513,7 +604,11 @@ export default function Store() {
                   <Check size={36} />
                 </div>
                 <h2>把喜欢，带回家。</h2>
-                <p>模拟订单已创建，未收取任何费用。</p>
+                <p>
+                  {order.status === "unpaid"
+                    ? "待店主确认线下收款，24 小时未确认将取消。"
+                    : "模拟订单已创建，未收取任何费用。"}
+                </p>
                 <p>订单号</p>
                 <code>{order.id}</code>
                 <h3>{money(order.total)}</h3>
@@ -524,7 +619,7 @@ export default function Store() {
             ) : checkout ? (
               <form className="checkout-form" onSubmit={submit}>
                 <p className="demo-note">
-                  演示结算：不会发起真实支付或发货。请使用测试收货信息。
+                  此处不会自动扣款。人工订单请在线下联系店主确认。
                 </p>
                 <label>
                   收货人
@@ -559,9 +654,19 @@ export default function Store() {
                   />
                 </label>
                 <div className="summary">
-                  <span>应付金额（模拟）</span>
-                  <strong>{money(total)}</strong>
+                  <span>含运费合计</span>
+                  <strong>{valid ? money(valid.total) : "待核"}</strong>
                 </div>
+                {shippingInfo}
+                <label>
+                  收款方式
+                  <select value={payment} onChange={(e) => pay(e.target.value)}>
+                    <option value="demo">模拟支付</option>
+                    <option value="manual" disabled={!session}>
+                      人工确认收款{!session ? "（请先在首页登录）" : ""}
+                    </option>
+                  </select>
+                </label>
                 {invalid && (
                   <p className="error">请返回购物袋核对库存与规格。</p>
                 )}
@@ -572,9 +677,13 @@ export default function Store() {
                 )}
                 <button
                   className="primary wide"
-                  disabled={busy || invalid || !lines.length}
+                  disabled={busy || invalid || !valid || !lines.length}
                 >
-                  {busy ? "正在创建订单…" : "提交模拟订单"}
+                  {busy
+                    ? "正在创建订单…"
+                    : payment === "manual"
+                      ? "提交待收款订单"
+                      : "提交模拟订单"}
                   <ArrowRight size={18} />
                 </button>
                 <button
@@ -670,10 +779,10 @@ export default function Store() {
                       <span>商品合计</span>
                       <strong>{money(total)}</strong>
                     </div>
-                    <p className="muted">运费：包邮 · 当前为模拟结算</p>
+                    {!invalid && shippingInfo}
                     <button
                       className="primary wide"
-                      disabled={invalid}
+                      disabled={invalid || !valid}
                       onClick={() => {
                         setCheckout(true);
                         setError("");

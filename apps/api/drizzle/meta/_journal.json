@@ -15,6 +15,13 @@
       "when": 1797870461011,
       "tag": "0001_jan_sku",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797871169470,
+      "tag": "0002_operations",
+      "breakpoints": true
     }
   ]
 }

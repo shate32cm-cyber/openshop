@@ -10,7 +10,11 @@ let server: Server,
 before(async () => {
   dir = await mkdtemp(`${tmpdir()}/mall-test-`);
   process.env.DATA_DIR = dir;
-  delete process.env.DATABASE_URL;
+  Object.assign(process.env, {
+    DATABASE_URL: "",
+    EMS_RATE: "4.5",
+    EMS_PACKING: "0",
+  });
   process.env.ADMIN_TOKEN = "test-only-token";
   db = await import("../src/db.js");
   await db.initialize();
@@ -31,17 +35,29 @@ const customer = {
   address: "测试省测试市测试路 1 号",
 };
 async function order(items: unknown) {
+  const quote = await fetch(base + "/api/quote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  const expected = quote.ok ? (await quote.json()).total : 1;
   return fetch(base + "/api/orders", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ customer, items, total: 1 }),
+    body: JSON.stringify({
+      customer,
+      items,
+      total: 1,
+      expected,
+      nonce: crypto.randomUUID(),
+    }),
   });
 }
 test("server prices, stock decrement and immutable order snapshot", async () => {
   const r = await order([{ productId: "p1", quantity: 2 }]);
   assert.equal(r.status, 201);
   const data = await r.json();
-  assert.equal(data.total, 17800);
+  assert.equal(data.total, 17800 + 6525);
   const products = await (await fetch(base + "/api/products")).json();
   assert.equal(products.find((p: { id: string }) => p.id === "p1").stock, 40);
   const list = await (
@@ -124,6 +140,7 @@ test("order status follows allowed transitions", async () => {
 
 const catalogInput = {
   name: "条码测试",
+  weight: 100,
   description: "分规格库存",
   category: "家居生活",
   image: "/products/cup.svg",
@@ -177,7 +194,10 @@ test("SKU transactions, price snapshots, edit conflict and oversell prevention",
     (await saveProduct({ revision: 0, active: true }, id)).status,
     200,
   );
-  assert.deepEqual((await current()).variants, catalogInput.variants);
+  assert.deepEqual(
+    (await current()).variants,
+    catalogInput.variants.map((v) => ({ ...v, weight: null, photo: "" })),
+  );
   assert.equal((await current()).jan, catalogInput.jan);
   const small = { productId: id, sku: "M-1", quantity: 1 };
   const large = { productId: id, sku: "M-2", quantity: 1 };
@@ -192,7 +212,7 @@ test("SKU transactions, price snapshots, edit conflict and oversell prevention",
   ]);
   assert.deepEqual(responses.map((x) => x.status).sort(), [201, 409]);
   const saved = await responses.find((x) => x.status === 201)!.json();
-  assert.equal(saved.total, 4550);
+  assert.equal(saved.total, 4550 + 6525);
   const result = await current();
   assert.equal(result.stock, 2);
   assert.equal(result.variants[1].stock, 0);
@@ -248,6 +268,26 @@ test("PostgreSQL migration preserves old rows", async () => {
       "INSERT INTO merchants VALUES ('default','test'); INSERT INTO products VALUES ('old','default','legacy','demo','test',510,8,'img',true)",
     );
     await pg.exec(await readFile("drizzle/0001_jan_sku.sql", "utf8"));
+    await pg.exec(
+      "insert into product_skus values ('OLD-1','old','small','12345670',510,8,0); insert into orders (id,merchant_id,customer,items,total) values ('A','default','{}','[]',510)",
+    );
+    await pg.exec(await readFile("drizzle/0002_operations.sql", "utf8"));
+    assert.deepEqual(
+      (
+        await pg.query(
+          "select total,status,payment,shipping from orders where id='A'",
+        )
+      ).rows,
+      [{ total: 510, status: "pending", payment: "demo", shipping: 0 }],
+    );
+    assert.deepEqual(
+      (
+        await pg.query(
+          "select stock,price,jan,cost,weight from product_skus where sku='OLD-1'",
+        )
+      ).rows,
+      [{ stock: 8, price: 510, jan: "12345670", cost: null, weight: null }],
+    );
     assert.deepEqual(
       (
         await pg.query(

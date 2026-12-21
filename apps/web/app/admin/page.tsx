@@ -4,7 +4,36 @@ import Link from "next/link";
 import { useDialogFocus } from "../use-dialog-focus";
 import { X, Plus, ArrowLeft } from "lucide-react";
 import type { Variant } from "../variant";
-type Product = {
+import { Panels, Actions } from "./panels";
+import { states } from "../member";
+type Physical = { weight?: number | null; cost?: number | null };
+function Measures({ id, item }: { id: string; item: Physical }) {
+  return (
+    <div className="form-row">
+      <label>
+        整盒重量（克）
+        <input
+          name={"weight" + id}
+          type="number"
+          min={1}
+          max={30000}
+          defaultValue={item.weight ?? ""}
+        />
+      </label>
+      <label>
+        单件进价（日元）
+        <input
+          name={"cost" + id}
+          type="number"
+          min={1}
+          max={10000000}
+          defaultValue={item.cost ?? ""}
+        />
+      </label>
+    </div>
+  );
+}
+type Product = Physical & {
   revision: number;
   jan: string;
   variants: Variant[];
@@ -18,6 +47,10 @@ type Product = {
   active: boolean;
 };
 type Order = {
+  payment: string;
+  shipping: number;
+  grams: number | null;
+  tracking?: string;
   id: string;
   customer: { name: string; phone: string; address: string };
   items: {
@@ -33,6 +66,9 @@ type Order = {
 };
 const money = (n: number) => `¥${(n / 100).toFixed(2)}`;
 export default function Admin() {
+  const [role, setRole] = useState(""),
+    [counter, bump] = useState(0);
+  const [photos, setPhotos] = useState<{ id: string; key: string }[]>([]);
   const nextKey = useRef(0);
   const [token, setToken] = useState(""),
     [authorized, setAuthorized] = useState(false),
@@ -62,7 +98,15 @@ export default function Admin() {
     return data;
   }
   async function refresh() {
-    const [p, o] = await Promise.all([request("products"), request("orders")]);
+    const { role: r } = await request("me");
+    const [p, o, images] = await Promise.all([
+      r === "orders" ? [] : request("products"),
+      r === "catalog" ? [] : request("orders"),
+      r === "orders" ? [] : request("gallery/saved"),
+    ]);
+    setRole(r);
+    setPhotos(images);
+    if (!authorized) setTab(r === "orders" ? "orders" : "products");
     setProducts(p);
     setOrders(o);
   }
@@ -81,7 +125,12 @@ export default function Admin() {
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
+    const value = (key: string) =>
+      form.get(key) ? Number(form.get(key)) : null;
     const variants = rows.map((r) => ({
+      weight: value("weight" + r.key),
+      cost: value("cost" + r.key),
+      photo: String(form.get("photo" + r.key) || ""),
       sku: String(form.get("sku" + r.key)),
       jan: String(form.get("jan" + r.key)),
       label: String(form.get("label" + r.key)),
@@ -99,6 +148,8 @@ export default function Admin() {
           category: form.get("category"),
           revision: editing?.revision,
           jan: form.get("jan"),
+          weight: value("weight"),
+          cost: value("cost"),
           variants,
           price: variants.length
             ? Math.min(...variants.map((v) => v.price))
@@ -129,7 +180,7 @@ export default function Admin() {
           <p className="eyebrow">EVERYDAY / 管理后台</p>
           <h1>欢迎回来。</h1>
           <p className="muted">
-            输入服务器配置的 ADMIN_TOKEN。密钥只在当前页面内存中保存。
+            请输入店主密钥或员工凭证。密钥只在当前页面内存中保存。
           </p>
           <input
             aria-label="管理密钥"
@@ -164,6 +215,9 @@ export default function Admin() {
         <button
           onClick={() => {
             setToken("");
+            setEditing(null);
+            setPhotos([]);
+            setError("");
             setAuthorized(false);
             setProducts([]);
             setOrders([]);
@@ -173,19 +227,46 @@ export default function Admin() {
         </button>
       </div>
       <div className="admin-nav">
+        {[
+          ...(role === "orders"
+            ? []
+            : [
+                ["products", "商品 · " + products.length],
+                ["gallery", "图库"],
+              ]),
+          ...(role === "catalog"
+            ? []
+            : [["orders", "订单 · " + orders.length]]),
+          ...(role === "owner"
+            ? [
+                ["operations", "采购与库存"],
+                ["members", "会员"],
+                ["staff", "员工"],
+                ["report", "月报"],
+              ]
+            : []),
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            className={tab === id ? "selected" : ""}
+            disabled={busy}
+            onClick={() => {
+              setTab(id);
+              setError("");
+            }}
+          >
+            {label}
+          </button>
+        ))}
         <button
-          className={tab === "products" ? "selected" : ""}
-          onClick={() => setTab("products")}
+          disabled={busy}
+          onClick={() =>
+            void act(async () => {
+              await refresh();
+              bump((x) => x + 1);
+            })
+          }
         >
-          商品 · {products.length}
-        </button>
-        <button
-          className={tab === "orders" ? "selected" : ""}
-          onClick={() => setTab("orders")}
-        >
-          订单 · {orders.length}
-        </button>
-        <button disabled={busy} onClick={() => void act(refresh)}>
           刷新
         </button>
         {tab === "products" && (
@@ -209,129 +290,134 @@ export default function Admin() {
           {error}
         </p>
       )}
-      <div className="table-wrap">
-        {tab === "products" ? (
-          <table>
-            <thead>
-              <tr>
-                <th>商品</th>
-                <th>分类</th>
-                <th>售价</th>
-                <th>库存</th>
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.map((p) => (
-                <tr key={p.id}>
-                  <td>
-                    {p.name}
-                    {p.jan && <small> · {p.jan}</small>}
-                    {p.variants.length > 0 && (
-                      <small> · {p.variants.length} 个规格</small>
-                    )}
-                  </td>
-                  <td>{p.category}</td>
-                  <td>{money(p.price)}</td>
-                  <td>{p.stock}</td>
-                  <td>{p.active ? "在售" : "下架"}</td>
-                  <td>
-                    <button disabled={busy} onClick={() => setEditing(p)}>
-                      编辑
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void act(async () => {
-                          await request(`products/${p.id}`, "PATCH", {
-                            active: !p.active,
-                            revision: p.revision,
-                          });
-                          await refresh();
-                        })
-                      }
-                    >
-                      {p.active ? "下架" : "上架"}
-                    </button>
-                  </td>
+      {["products", "orders"].includes(tab) ? (
+        <div className="table-wrap">
+          {tab === "products" ? (
+            <table>
+              <thead>
+                <tr>
+                  <th>商品</th>
+                  <th>分类</th>
+                  <th>售价</th>
+                  <th>库存</th>
+                  <th>状态</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>订单 / 时间</th>
-                <th>收货信息</th>
-                <th>商品</th>
-                <th>金额</th>
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orders.map((o) => (
-                <tr key={o.id}>
-                  <td title={o.id}>
-                    {o.id.slice(0, 8)}
-                    <br />
-                    {new Date(o.createdAt).toLocaleString("zh-CN")}
-                  </td>
-                  <td>
-                    {o.customer.name} · {o.customer.phone}
-                    <br />
-                    {o.customer.address}
-                  </td>
-                  <td>
-                    {o.items.map((i, n) => (
-                      <div key={n}>
-                        {i.name} {i.label} {i.sku} {i.jan} × {i.quantity}
-                      </div>
-                    ))}
-                  </td>
-                  <td>{money(o.total)}</td>
-                  <td>
-                    <span className="status">
-                      {{
-                        pending: "模拟待发货",
-                        shipped: "已发货",
-                        completed: "已完成",
-                      }[o.status] || o.status}
-                    </span>
-                  </td>
-                  <td>
-                    {o.status !== "completed" && (
+              </thead>
+              <tbody>
+                {products.map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      {p.name}
+                      {p.jan && <small> · {p.jan}</small>}
+                      {p.variants.length > 0 && (
+                        <small> · {p.variants.length} 个规格</small>
+                      )}
+                    </td>
+                    <td>{p.category}</td>
+                    <td>{money(p.price)}</td>
+                    <td>{p.stock}</td>
+                    <td>{p.active ? "在售" : "下架"}</td>
+                    <td>
+                      <button disabled={busy} onClick={() => setEditing(p)}>
+                        编辑
+                      </button>
                       <button
                         disabled={busy}
                         onClick={() =>
                           void act(async () => {
-                            await request(`orders/${o.id}`, "PATCH", {
-                              status:
-                                o.status === "pending"
-                                  ? "shipped"
-                                  : "completed",
+                            await request(`products/${p.id}`, "PATCH", {
+                              active: !p.active,
+                              revision: p.revision,
                             });
                             await refresh();
                           })
                         }
                       >
-                        {o.status === "pending" ? "模拟发货" : "标记完成"}
+                        {p.active ? "下架" : "上架"}
                       </button>
-                    )}
-                  </td>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>订单 / 时间</th>
+                  <th>收货信息</th>
+                  <th>商品</th>
+                  <th>金额</th>
+                  <th>状态</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+              </thead>
+              <tbody>
+                {orders.map((o) => (
+                  <tr key={o.id}>
+                    <td title={o.id}>
+                      {o.id.slice(0, 8)}
+                      <br />
+                      {new Date(o.createdAt).toLocaleString("zh-CN")}
+                    </td>
+                    <td>
+                      {o.customer.name} · {o.customer.phone}
+                      <br />
+                      {o.customer.address}
+                    </td>
+                    <td>
+                      {o.items.map((i, n) => (
+                        <div key={n}>
+                          {i.name} {i.label} {i.sku} {i.jan} × {i.quantity}
+                        </div>
+                      ))}
+                    </td>
+                    <td>{money(o.total)}</td>
+                    <td>
+                      <span className="status">
+                        {states[o.status]} ·{" "}
+                        {o.payment === "manual" ? "人工" : "模拟"}
+                      </span>
+                      {o.grams != null && (
+                        <div>
+                          {o.grams} g · 运费 {money(o.shipping)}
+                        </div>
+                      )}
+                      {o.tracking}
+                    </td>
+                    <td>
+                      <Actions
+                        order={o}
+                        owner={role === "owner"}
+                        busy={busy}
+                        send={(body) =>
+                          void act(async () => {
+                            await request("orders/" + o.id, "PATCH", body);
+                            await refresh();
+                          })
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : (
+        <Panels
+          key={tab + counter}
+          tab={tab}
+          request={request}
+          refresh={refresh}
+        />
+      )}{" "}
       {tab === "orders" && !orders.length && (
         <div className="empty">还没有订单。可以去商城提交一笔模拟订单。</div>
       )}
       <p className="admin-note">
-        当前为单商家演示版本。所有订单均未真实支付，发货操作仅更新演示状态。
+        试用版 · 收款和退款只做线下凭证登记，不会转账。发货只记录物流信息。
       </p>
       {editing && (
         <div className="overlay">
@@ -380,6 +466,8 @@ export default function Admin() {
                 placeholder="8 位或 13 位条码"
               />
             </label>
+            <Measures item={editing} id="" />
+            <small>规格留空时沿用商品的重量和进价。缺少重量时无法结算。</small>
             <h3>规格与库存</h3>
             {rows.map((v, i) => (
               <fieldset className="sku-edit" key={v.key}>
@@ -413,6 +501,18 @@ export default function Admin() {
                     maxLength={13}
                     defaultValue={v.jan}
                   />
+                </label>
+                <Measures id={v.key} item={v} />
+                <label>
+                  规格图片
+                  <select name={"photo" + v.key} defaultValue={v.photo || ""}>
+                    <option value="">沿用商品主图</option>
+                    {photos.map((x) => (
+                      <option key={x.id} value={"/api/media/" + x.id}>
+                        {x.key}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <div className="form-row">
                   <label>
@@ -512,8 +612,13 @@ export default function Admin() {
                 </select>
               </label>
               <label>
-                演示商品图
+                商品主图
                 <select name="image" defaultValue={editing.image}>
+                  {photos.map((x) => (
+                    <option key={x.id} value={"/api/media/" + x.id}>
+                      {x.key}
+                    </option>
+                  ))}
                   {["cup", "lamp", "bag", "book", "scent", "pitcher"].map(
                     (c) => (
                       <option key={c} value={`/products/${c}.svg`}>

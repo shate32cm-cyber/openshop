@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import "dotenv/config";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle as embeddedDrizzle } from "drizzle-orm/pglite";
@@ -8,9 +9,10 @@ import * as schema from "./schema.js";
 export const embedded = process.env.DATABASE_URL
   ? null
   : new PGlite(process.env.DATA_DIR || "./data");
+export const connection = embedded ? null : postgres(process.env.DATABASE_URL!);
 export const db = embedded
   ? embeddedDrizzle(embedded, { schema })
-  : pgDrizzle(postgres(process.env.DATABASE_URL!), { schema });
+  : pgDrizzle(connection!, { schema });
 export async function initialize() {
   // Bootstrap only the embedded development DB. PostgreSQL uses committed Drizzle migrations.
   if (!embedded) return;
@@ -36,4 +38,22 @@ export async function initialize() {
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS sku_parent ON product_skus(product_id)`,
   );
+
+  // Upgrade embedded databases created before the PostgreSQL port.
+  await embedded.exec(
+    "CREATE TABLE IF NOT EXISTS app_steps (name text primary key)",
+  );
+  if (
+    !(await embedded.query("select 1 from app_steps where name='0002'")).rows
+      .length
+  ) {
+    const migration = await readFile(
+      new URL("../drizzle/0002_operations.sql", import.meta.url),
+      "utf8",
+    );
+    await embedded.exec(
+      "BEGIN;" + migration + "INSERT INTO app_steps VALUES ('0002'); COMMIT;",
+    );
+  }
 }
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];

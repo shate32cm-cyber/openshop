@@ -32,7 +32,7 @@ await page
   .fill("测试省测试市测试路 1 号");
 await page.getByRole("button", { name: "提交模拟订单" }).click();
 await page.getByRole("heading", { name: "订单已创建" }).waitFor();
-assert.match(await page.getByRole("dialog").innerText(), /¥89.00/);
+assert.match(await page.getByRole("dialog").innerText(), /¥154\.25/);
 await page.getByRole("button", { name: "继续逛逛" }).click();
 await page.setViewportSize({ width: 390, height: 844 });
 await page.screenshot({ path: "artifacts/store-mobile.png", fullPage: true });
@@ -45,7 +45,7 @@ assert.ok(
 await page.getByRole("textbox", { name: "搜索商品" }).fill("小夜灯");
 assert.equal(await page.locator(".product").count(), 1);
 await page.goto("http://localhost:3000/admin");
-await page.getByRole("textbox", { name: "管理密钥" }).fill("wrong-token");
+await page.getByLabel("管理密钥").fill("wrong-token");
 await page.getByRole("button", { name: "进入管理后台" }).click();
 await page.getByRole("alert").waitFor();
 assert.equal(errors.length, 0, errors.join("\n"));

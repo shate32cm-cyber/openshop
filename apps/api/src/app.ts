@@ -1,11 +1,22 @@
+import { access, Conflict } from "./access.js";
+import { operations } from "./operations.js";
+import { sales } from "./sales.js";
+import { images, imagePath } from "./media.js";
 import express from "express";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { and, eq, gte, sql, desc, getTableColumns } from "drizzle-orm";
+import { eq, sql, getTableColumns } from "drizzle-orm";
 import { db } from "./db.js";
-import { products, orders, skus, type OrderItem } from "./schema.js";
+import {
+  products,
+  orders,
+  skus,
+  purchases,
+  media,
+  movements,
+} from "./schema.js";
 export const app = express();
 app.disable("x-powered-by");
 app.use(helmet());
@@ -15,174 +26,32 @@ const catalogQuery = () =>
   db
     .select({
       ...getTableColumns(products),
-      variants: sql`coalesce((select json_agg(json_build_object('sku',s.sku,'label',s.label,'jan',s.jan,'price',s.price,'stock',s.stock) order by s.position) from product_skus s where s.product_id=${products.id}),'[]'::json)`,
+      variants: sql`coalesce((select json_agg(json_build_object('sku',s.sku,'label',s.label,'jan',s.jan,'price',s.price,'stock',s.stock,'photo',s.photo,'weight',s.weight,'cost',s.cost) order by s.position) from product_skus s where s.product_id=${products.id}),'[]'::json)`,
     })
     .from(products);
-class Conflict extends Error {}
+
+access(app);
+sales(app);
+operations(app);
+images(app);
 app.get("/api/products", async (_, res) => {
-  res.json(await catalogQuery().where(eq(products.active, true)));
-});
-const checkout = z.object({
-  customer: z.object({
-    name: z.string().trim().min(1).max(60),
-    phone: z.string().regex(/^1[3-9]\d{9}$/, "请填写有效的中国大陆手机号"),
-    address: z.string().trim().min(5).max(300),
-  }),
-  items: z
-    .array(
-      z.object({
-        productId: z.string().min(1).max(80),
-        sku: z.string().trim().min(1).max(64).optional(),
-        expectedPrice: z.number().int().positive().optional(),
-        quantity: z.number().int().min(1).max(99),
-      }),
-    )
-    .min(1)
-    .max(50),
-});
-app.post(
-  "/api/orders",
-  rateLimit({
-    windowMs: 60_000,
-    limit: 20,
-    standardHeaders: "draft-8",
-    legacyHeaders: false,
-  }),
-  async (req, res, next) => {
-    const parsed = checkout.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0].message });
-      return;
-    }
-    try {
-      const order = await db.transaction(async (tx) => {
-        const merged = new Map<string, (typeof parsed.data.items)[number]>();
-        for (const line of parsed.data.items) {
-          const key = JSON.stringify([line.productId, line.sku || ""]);
-          const prev = merged.get(key);
-          if (prev && prev.expectedPrice !== line.expectedPrice)
-            throw new Conflict("价格不一致，请刷新");
-          merged.set(key, {
-            ...line,
-            quantity: line.quantity + (prev?.quantity || 0),
-          });
-        }
-        const items: OrderItem[] = [];
-        let merchantId = "",
-          total = 0;
-        // Lock parent rows in a stable order, shared with the editor.
-        for (const [, line] of [...merged].sort(([a], [b]) =>
-          a < b ? -1 : a > b ? 1 : 0,
-        )) {
-          const { productId, sku, quantity, expectedPrice } = line;
-          if (quantity > 99) throw new Conflict("每个规格最多购买 99 件");
-          const [p] = await tx
-            .update(products)
-            .set({
-              stock: sql`${products.stock}-${quantity}`,
-              revision: sql`${products.revision}+1`,
-            })
-            .where(
-              and(
-                eq(products.id, productId),
-                eq(products.active, true),
-                gte(products.stock, quantity),
-              ),
-            )
-            .returning();
-          if (!p) throw new Conflict("商品已下架或库存不足");
-          if (merchantId && merchantId !== p.merchantId)
-            throw new Conflict("暂不支持跨商家下单");
-          merchantId = p.merchantId;
-          let price = p.price,
-            jan = p.jan,
-            label: string | undefined;
-          if (sku) {
-            const [v] = await tx
-              .update(skus)
-              .set({ stock: sql`${skus.stock}-${quantity}` })
-              .where(
-                and(
-                  eq(skus.productId, p.id),
-                  eq(skus.sku, sku),
-                  gte(skus.stock, quantity),
-                ),
-              )
-              .returning();
-            if (!v) throw new Conflict("规格已变更或库存不足");
-            price = v.price;
-            jan = v.jan;
-            label = v.label;
-          } else if (
-            (
-              await tx
-                .select({ sku: skus.sku })
-                .from(skus)
-                .where(eq(skus.productId, p.id))
-                .limit(1)
-            ).length
-          ) {
-            throw new Conflict("请先选择商品规格");
-          }
-          if (expectedPrice !== undefined && expectedPrice !== price)
-            throw new Conflict("价格已变化，请刷新后确认");
-          total += price * quantity;
-          if (total > 2147483647) throw new Conflict("订单金额过大，请分单");
-          items.push({
-            productId,
-            merchantId,
-            name: p.name,
-            sku,
-            label,
-            jan,
-            price,
-            quantity,
-          });
-        }
-        const [saved] = await tx
-          .insert(orders)
-          .values({
-            id: randomUUID(),
-            merchantId,
-            customer: parsed.data.customer,
-            items,
-            total,
-            status: "pending",
-          })
-          .returning();
-        return saved;
-      });
-      res
-        .status(201)
-        .json({ id: order.id, total: order.total, status: order.status });
-    } catch (error) {
-      if (error instanceof Conflict) {
-        res.status(409).json({ error: error.message });
-        return;
-      }
-      next(error);
-    }
-  },
-);
-app.use("/api/admin", (req, res, next) => {
-  const expected = process.env.ADMIN_TOKEN;
-  const supplied = req.headers.authorization?.replace(/^Bearer /, "") || "";
-  if (
-    !expected ||
-    Buffer.byteLength(expected) !== Buffer.byteLength(supplied) ||
-    !timingSafeEqual(Buffer.from(expected), Buffer.from(supplied))
-  ) {
-    res.status(401).json({ error: "管理密钥无效或尚未配置" });
-    return;
-  }
-  next();
+  const rows = await catalogQuery().where(eq(products.active, true));
+  res.json(
+    rows.map(({ cost, variants, ...p }) => ({
+      ...p,
+      variants: (variants as Array<typeof skus.$inferSelect>).map(
+        ({ cost, ...v }) => v,
+      ),
+    })),
+  );
 });
 app.get("/api/admin/products", async (_, res) =>
   res.json(await catalogQuery()),
 );
-app.get("/api/admin/orders", async (_, res) =>
-  res.json(await db.select().from(orders).orderBy(desc(orders.createdAt))),
-);
+const measurement = {
+  weight: z.number().int().min(1).max(30000).nullable().optional(),
+  cost: z.number().int().min(1).max(10000000).nullable().optional(),
+};
 const jan = z
   .string()
   .trim()
@@ -200,6 +69,8 @@ const jan = z
 const variants = z
   .array(
     z.object({
+      ...measurement,
+      photo: z.union([z.literal(""), z.string().regex(imagePath)]).default(""),
       sku: z.string().trim().min(1).max(64),
       label: z.string().trim().min(1).max(80),
       jan,
@@ -215,6 +86,7 @@ const variants = z
     "同一商品内 SKU 和规格名称不能重复",
   );
 const productInput = z.object({
+  ...measurement,
   jan: jan.default(""),
   variants: variants.default([]),
   name: z.string().trim().min(1).max(100),
@@ -222,7 +94,10 @@ const productInput = z.object({
   category: z.enum(["餐厨器皿", "家居生活", "随身好物"]),
   price: z.number().int().min(1).max(100000000),
   stock: z.number().int().min(0).max(100000),
-  image: z.string().regex(/^\/products\/[a-z]+\.svg$/),
+  image: z.union([
+    z.string().regex(/^\/products\/[a-z]+\.svg$/),
+    z.string().regex(imagePath),
+  ]),
   active: z.boolean(),
 });
 const editInput = productInput
@@ -247,6 +122,20 @@ async function writeProduct(req: express.Request, res: express.Response) {
     ...fields
   } = parsed.data as z.infer<typeof editInput>;
   const result = await db.transaction(async (tx) => {
+    const paths = new Set([fields.image, ...(rows || []).map((x) => x.photo)]);
+    for (const path of paths)
+      if (
+        path &&
+        imagePath.test(path) &&
+        !(
+          await tx
+            .select({ id: media.id })
+            .from(media)
+            .where(eq(media.id, path.split("/").pop()!))
+        ).length
+      )
+        throw new Conflict("图片未入库");
+    const before = new Map<string, number>();
     if (update) {
       const [old] = await tx
         .select()
@@ -269,16 +158,29 @@ async function writeProduct(req: express.Request, res: express.Response) {
         (fields.price === undefined || fields.stock === undefined)
       )
         throw new Conflict("请填写单品价格和库存");
+      if (prev.length) for (const v of prev) before.set(v.sku, v.stock);
+      else before.set("", old.stock);
       const removed = prev.filter(
         (x) => rows && !rows.some((v) => v.sku === x.sku),
       );
-      if (removed.length) {
-        const codes = removed.map((x) => x.sku);
+      if (removed.length || (!prev.length && rows?.length)) {
+        const codes = prev.length ? removed.map((x) => x.sku) : [""];
+        const [incoming] = await tx
+          .select({ id: purchases.id })
+          .from(purchases)
+          .where(
+            sql`${purchases.product}=${id} and ${purchases.received}<${purchases.qty} and ${purchases.sku}=ANY(ARRAY[${sql.join(
+              codes.map((code) => sql`${code}`),
+              sql`,`,
+            )}])`,
+          )
+          .limit(1);
+        if (incoming) throw new Conflict("尚有在途采购，请先处理");
         const [pending] = await tx
           .select({ id: orders.id })
           .from(orders)
           .where(
-            sql`${orders.status} in ('pending','shipped') AND EXISTS (SELECT 1 FROM jsonb_array_elements(${orders.items}) i WHERE i->>'productId'=${id} AND i->>'sku'=ANY(ARRAY[${sql.join(
+            sql`${orders.status} in ('unpaid','pending','shipped') AND EXISTS (SELECT 1 FROM jsonb_array_elements(${orders.items}) i WHERE i->>'productId'=${id} AND coalesce(i->>'sku','')=ANY(ARRAY[${sql.join(
               codes.map((code) => sql`${code}`),
               sql`,`,
             )}]))`,
@@ -319,6 +221,9 @@ async function writeProduct(req: express.Request, res: express.Response) {
     }
     const saved = await tx
       .select({
+        weight: skus.weight,
+        cost: skus.cost,
+        photo: skus.photo,
         sku: skus.sku,
         label: skus.label,
         jan: skus.jan,
@@ -328,30 +233,26 @@ async function writeProduct(req: express.Request, res: express.Response) {
       .from(skus)
       .where(eq(skus.productId, id))
       .orderBy(skus.position);
+    const current = new Map<string, number>();
+    if (saved.length) for (const v of saved) current.set(v.sku, v.stock);
+    else current.set("", product.stock);
+    const differences = [...new Set([...before.keys(), ...current.keys()])]
+      .map((sku) => ({
+        id: randomUUID(),
+        product: id,
+        sku,
+        delta: (current.get(sku) ?? 0) - (before.get(sku) ?? 0),
+        reason: update ? "商品编辑" : "期初库存",
+        actor: res.locals.actor,
+      }))
+      .filter((x) => x.delta !== 0);
+    if (differences.length) await tx.insert(movements).values(differences);
     return { ...product, variants: saved };
   });
   res.status(update ? 200 : 201).json(result);
 }
 app.post("/api/admin/products", writeProduct);
 app.patch("/api/admin/products/:id", writeProduct);
-app.patch("/api/admin/orders/:id", async (req, res) => {
-  const status = z.enum(["shipped", "completed"]).safeParse(req.body.status);
-  if (!status.success) {
-    res.status(400).json({ error: "订单状态无效" });
-    return;
-  }
-  const from = status.data === "shipped" ? "pending" : "shipped";
-  const [saved] = await db
-    .update(orders)
-    .set({ status: status.data })
-    .where(and(eq(orders.id, req.params.id as string), eq(orders.status, from)))
-    .returning();
-  if (!saved) {
-    res.status(409).json({ error: "订单不存在或状态不能转换" });
-    return;
-  }
-  res.json(saved);
-});
 app.use(
   (
     error: unknown,
@@ -359,16 +260,20 @@ app.use(
     res: express.Response,
     _next: express.NextFunction,
   ) => {
+    if (error instanceof z.ZodError || error instanceof SyntaxError) {
+      res.status(400).json({ error: "请核对必填信息、数值范围和格式" });
+      return;
+    }
     if (error instanceof Conflict) {
       res.status(409).json({ error: error.message });
       return;
     }
     const sqlError = error as { code?: string; cause?: { code?: string } };
     if ((sqlError?.cause?.code ?? sqlError?.code) === "23505") {
-      res.status(409).json({ error: "SKU 编码或规格名称已存在" });
+      res.status(409).json({ error: "编号、名称或凭证已使用，请核对记录" });
       return;
     }
-    console.error(error);
+    console.error("request failure", sqlError?.cause?.code ?? sqlError?.code);
     res.status(500).json({ error: "服务暂时不可用，请稍后重试" });
   },
 );

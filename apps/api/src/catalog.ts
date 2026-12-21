@@ -59,4 +59,9 @@ export const catalog = [
     description:
       "高硼硅玻璃搭配天然竹盖，盛放清水也盛放四季。容量 1L，耐冷耐热。",
   },
-].map((p) => ({ ...p, merchantId: "default", active: true }));
+].map((p, i) => ({
+  ...p,
+  weight: [250, 500, 220, 300, 180, 800][i],
+  merchantId: "default",
+  active: true,
+}));
