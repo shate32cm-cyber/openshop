@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { eq, and, sql, lt, asc, desc } from "drizzle-orm";
 import { rateLimit } from "express-rate-limit";
-import { db, type Tx } from "./db.js";
+import { db, embedded, type Tx } from "./db.js";
 import {
   products,
   skus,
@@ -14,6 +14,14 @@ import {
 } from "./schema.js";
 import { Conflict, account } from "./access.js";
 import { ems, defaults } from "./ems.js";
+
+// Fail closed on external databases or production, unless explicitly enabled for testing.
+function demoEnabled() {
+  const mode = process.env.ALLOW_DEMO_ORDERS;
+  return mode === undefined
+    ? !!embedded && process.env.NODE_ENV !== "production"
+    : mode === "true";
+}
 
 const lines = z
   .array(
@@ -174,11 +182,13 @@ async function price(tx: Tx, rows: z.infer<typeof lines>) {
       shipping,
       total,
       trial: !process.env.EMS_RATE,
+      demoEnabled: demoEnabled(),
     },
   };
 }
 type Order = typeof orders.$inferSelect;
 async function restore(tx: Tx, o: Order, actor: string) {
+  if (!o.affectsStock) throw new Conflict("订单未占用库存");
   for (const i of [...o.items].sort((a, b) =>
     a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
   ))
@@ -197,7 +207,13 @@ export async function releaseExpired() {
   const due = await db
     .select({ id: orders.id })
     .from(orders)
-    .where(and(eq(orders.status, "unpaid"), lt(orders.expires, new Date())))
+    .where(
+      and(
+        eq(orders.payment, "manual"),
+        eq(orders.status, "unpaid"),
+        lt(orders.expires, new Date()),
+      ),
+    )
     .orderBy(asc(orders.expires))
     .limit(50);
   for (const o of due)
@@ -209,6 +225,8 @@ export async function releaseExpired() {
           .where(
             and(
               eq(orders.id, o.id),
+              eq(orders.restocked, false),
+              eq(orders.payment, "manual"),
               eq(orders.status, "unpaid"),
               lt(orders.expires, new Date()),
             ),
@@ -234,6 +252,13 @@ export function sales(app: Express) {
     rateLimit({ windowMs: 60000, limit: 20 }),
     async (req, res) => {
       const q = checkout.parse(req.body);
+      const manual = q.payment === "manual";
+      if (!manual && !demoEnabled()) {
+        res.status(403).json({
+          error: "模拟下单已关闭，请重新打开购物袋并选择人工确认收款",
+        });
+        return;
+      }
       const m = await account(req);
       if ((req.headers.authorization || q.payment === "manual") && !m) {
         res.status(401).json({ error: "请登录会员后再提交" });
@@ -282,17 +307,18 @@ export function sales(app: Express) {
         if (summary.total !== q.expected)
           throw new Conflict("金额变化，请重新报价");
         const id = randomUUID();
-        for (const i of items)
-          await adjust(
-            tx,
-            i.productId,
-            i.sku || "",
-            -i.quantity,
-            "下单 " + id,
-            m?.id || "guest",
-          );
+        if (manual)
+          for (const i of items)
+            await adjust(
+              tx,
+              i.productId,
+              i.sku || "",
+              -i.quantity,
+              "下单 " + id,
+              m?.id || "guest",
+            );
         const { total, grams, shipping, yen, rate } = summary;
-        const manual = q.payment === "manual";
+
         const [saved] = await tx
           .insert(orders)
           .values({
@@ -307,6 +333,7 @@ export function sales(app: Express) {
             customer: q.customer,
             account: m?.id,
             payment: q.payment,
+            affectsStock: manual,
             nonce: q.nonce,
             status: manual ? "unpaid" : "pending",
             expires: manual ? new Date(Date.now() + 86400000) : null,
@@ -356,6 +383,8 @@ export function sales(app: Express) {
       };
       if (!o || !rules[o.status]?.includes(q.status))
         throw new Conflict("订单状态已变化或操作无效");
+      if (o.payment === "demo" && o.affectsStock && q.status !== "refunded")
+        throw new Conflict("旧模拟单曾扣库存，请店主核对处理，不可继续发货");
       if (q.status === "pending" && o.expires && o.expires <= new Date())
         throw new Conflict("待收款订单已到期");
       const ship = q.status === "shipped",
@@ -368,20 +397,20 @@ export function sales(app: Express) {
         throw new Conflict("请填写单号和实际日元邮费");
       if (o.payment === "manual" && (refund || q.status === "pending")) {
         if (!q.receipt) throw new Conflict("请填写唯一线下凭证号");
-        await tx
-          .insert(ledger)
-          .values({
-            id: randomUUID(),
-            ref: id,
-            kind: refund ? "退款" : "收款",
-            cents: refund ? -o.total : o.total,
-            receipt: q.receipt.toUpperCase(),
-            actor,
-          });
+        await tx.insert(ledger).values({
+          id: randomUUID(),
+          ref: id,
+          kind: refund ? "退款" : "收款",
+          cents: refund ? -o.total : o.total,
+          receipt: q.receipt.toUpperCase(),
+          actor,
+        });
       }
       const restocked =
-        q.status === "cancelled" ||
-        (refund && (o.status === "pending" || q.restock === true));
+        o.affectsStock &&
+        (q.status === "cancelled" ||
+          (refund && (o.status === "pending" || q.restock === true)));
+      if (restocked && o.restocked) throw new Conflict("订单已回库");
       if (restocked) await restore(tx, o, actor);
       await tx
         .update(orders)

@@ -43,16 +43,23 @@ export async function initialize() {
   await embedded.exec(
     "CREATE TABLE IF NOT EXISTS app_steps (name text primary key)",
   );
-  if (
-    !(await embedded.query("select 1 from app_steps where name='0002'")).rows
-      .length
-  ) {
+  for (const file of ["0002_operations", "0003_demo_inventory"]) {
+    const step = file.slice(0, 4);
+    if (
+      (await embedded.query("select 1 from app_steps where name=$1", [step]))
+        .rows.length
+    )
+      continue;
     const migration = await readFile(
-      new URL("../drizzle/0002_operations.sql", import.meta.url),
+      new URL("../drizzle/" + file + ".sql", import.meta.url),
       "utf8",
     );
     await embedded.exec(
-      "BEGIN;" + migration + "INSERT INTO app_steps VALUES ('0002'); COMMIT;",
+      "BEGIN;" +
+        migration +
+        "INSERT INTO app_steps VALUES ('" +
+        step +
+        "'); COMMIT;",
     );
   }
 }

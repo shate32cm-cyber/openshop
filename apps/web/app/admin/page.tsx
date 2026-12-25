@@ -47,6 +47,7 @@ type Product = Physical & {
   active: boolean;
 };
 type Order = {
+  affectsStock: boolean;
   payment: string;
   shipping: number;
   grams: number | null;
@@ -163,6 +164,12 @@ export default function Admin() {
       setEditing(null);
     });
   }
+  const real = orders.filter((o) => o.payment === "manual");
+  const demos = orders.filter((o) => o.payment === "demo");
+  const visible = tab === "demos" ? demos : real;
+  const legacy = demos.filter(
+    (o) => o.affectsStock && o.status === "pending",
+  ).length;
   if (!authorized)
     return (
       <main className="admin">
@@ -236,7 +243,15 @@ export default function Admin() {
               ]),
           ...(role === "catalog"
             ? []
-            : [["orders", "订单 · " + orders.length]]),
+            : [
+                ["orders", "人工订单 · " + real.length],
+                [
+                  "demos",
+                  "模拟订单 · " +
+                    demos.length +
+                    (legacy ? "（待核 " + legacy + "）" : ""),
+                ],
+              ]),
           ...(role === "owner"
             ? [
                 ["operations", "采购与库存"],
@@ -290,7 +305,16 @@ export default function Admin() {
           {error}
         </p>
       )}
-      {["products", "orders"].includes(tab) ? (
+      {tab === "demos" && (
+        <p className="demo-note">
+          模拟单不实际发货，不计入销售额。新模拟单不影响库存。
+          {legacy > 0 &&
+            "旧模拟单中有 " +
+              legacy +
+              " 笔仍预留库存，请店主核对实物后逐笔处理。"}
+        </p>
+      )}
+      {["products", "orders", "demos"].includes(tab) ? (
         <div className="table-wrap">
           {tab === "products" ? (
             <table>
@@ -354,7 +378,7 @@ export default function Admin() {
                 </tr>
               </thead>
               <tbody>
-                {orders.map((o) => (
+                {visible.map((o) => (
                   <tr key={o.id}>
                     <td title={o.id}>
                       {o.id.slice(0, 8)}
@@ -377,7 +401,11 @@ export default function Admin() {
                     <td>
                       <span className="status">
                         {states[o.status]} ·{" "}
-                        {o.payment === "manual" ? "人工" : "模拟"}
+                        {o.payment === "manual"
+                          ? "人工"
+                          : o.affectsStock
+                            ? "旧模拟单"
+                            : "模拟 · 不占库存"}
                       </span>
                       {o.grams != null && (
                         <div>
@@ -413,8 +441,10 @@ export default function Admin() {
           refresh={refresh}
         />
       )}{" "}
-      {tab === "orders" && !orders.length && (
-        <div className="empty">还没有订单。可以去商城提交一笔模拟订单。</div>
+      {(tab === "orders" || tab === "demos") && !visible.length && (
+        <div className="empty">
+          {tab === "demos" ? "还没有模拟订单。" : "还没有人工订单。"}
+        </div>
       )}
       <p className="admin-note">
         试用版 · 收款和退款只做线下凭证登记，不会转账。发货只记录物流信息。

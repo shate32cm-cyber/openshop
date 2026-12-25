@@ -59,7 +59,7 @@ const reserved = (
   product: ReturnType<typeof sql>,
   sku: ReturnType<typeof sql>,
 ) =>
-  sql<number>`coalesce((select sum((item->>'quantity')::int) from orders o, jsonb_array_elements(o.items) item where o.status in ('unpaid','pending') and item->>'productId'=${product} and coalesce(item->>'sku','')=${sku}),0)::int`;
+  sql<number>`coalesce((select sum((item->>'quantity')::int) from orders o, jsonb_array_elements(o.items) item where o.affects_stock and o.status in ('unpaid','pending') and item->>'productId'=${product} and coalesce(item->>'sku','')=${sku}),0)::int`;
 export function operations(app: Express) {
   app.get("/api/admin/operations", async (req, res) => {
     const inventory = await db

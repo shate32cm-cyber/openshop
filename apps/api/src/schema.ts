@@ -77,6 +77,7 @@ export const orders = pgTable("orders", {
   account: text("account"),
   nonce: text("nonce").unique(),
   payment: text("payment").notNull().default("demo"),
+  affectsStock: boolean("affects_stock").notNull().default(true),
   grams: integer("grams"),
   shipping: integer("shipping").notNull().default(0),
   rate: integer("rate"),

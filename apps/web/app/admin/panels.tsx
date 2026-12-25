@@ -554,13 +554,29 @@ export function Actions({
   busy,
   send,
 }: {
-  order: { status: string; payment: string; total: number };
+  order: {
+    status: string;
+    payment: string;
+    total: number;
+    affectsStock: boolean;
+  };
   owner: boolean;
   busy: boolean;
   send: (body: unknown) => void;
 }) {
   function action(status: string) {
     const manual = o.payment === "manual";
+    if (!manual && !o.affectsStock) {
+      if (
+        confirm(
+          "确认模拟" +
+            states[status] +
+            "？仅变更演练状态，不收付款、不发货、不调整库存。",
+        )
+      )
+        send({ status });
+      return;
+    }
     let receipt, tracking, postage, restock;
     if (status === "pending" || (status === "refunded" && manual)) {
       receipt = prompt(
@@ -584,7 +600,9 @@ export function Actions({
     }
     if (
       confirm(
-        "确认登记" +
+        (manual
+          ? "确认登记"
+          : "旧模拟单已扣过库存，请先核实是否已手工补回。确认登记模拟") +
           states[status] +
           " · " +
           cash(o.total) +
@@ -603,6 +621,15 @@ export function Actions({
       {l}
     </button>
   );
+  if (o.payment === "demo" && o.affectsStock) {
+    return owner && ["pending", "shipped", "completed"].includes(o.status)
+      ? button(
+          "refunded",
+          o.status === "pending" ? "释放旧单库存" : "核对旧单回库",
+        )
+      : null;
+  }
+  const prefix = o.payment === "demo" ? "模拟" : "";
   return (
     <>
       {owner && o.status === "unpaid" && (
@@ -611,11 +638,11 @@ export function Actions({
           {button("cancelled", "取消订单")}
         </>
       )}
-      {o.status === "pending" && button("shipped", "发货")}
-      {o.status === "shipped" && button("completed", "标记完成")}
+      {o.status === "pending" && button("shipped", prefix + "发货")}
+      {o.status === "shipped" && button("completed", prefix + "标记完成")}
       {owner &&
         ["pending", "shipped", "completed"].includes(o.status) &&
-        button("refunded", "全额退款登记")}
+        button("refunded", prefix + "全额退款登记")}
     </>
   );
 }

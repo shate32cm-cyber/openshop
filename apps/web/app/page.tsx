@@ -54,6 +54,7 @@ export default function Store() {
     shipping: number;
     total: number;
     trial: boolean;
+    demoEnabled: boolean;
     rate: number;
   }>();
   const [issue, problem] = useState("");
@@ -199,6 +200,8 @@ export default function Store() {
         const d = await r.json();
         if (!active) return;
         if (!r.ok) throw Error(d.error || "报价失败");
+        if (!d.demoEnabled) pay("manual");
+        else if (!session) pay("demo");
         quote({ ...d, key: payload });
       } catch (e) {
         if (active) problem((e as Error).message);
@@ -208,7 +211,7 @@ export default function Store() {
       active = false;
       clearTimeout(timer);
     };
-  }, [drawer, payload, invalid]);
+  }, [drawer, payload, invalid, session]);
   useEffect(() => {
     ticket.current = nonce();
   }, [payload, payment, session]);
@@ -224,7 +227,14 @@ export default function Store() {
   );
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy || invalid || !valid || !lines.length) return;
+    if (
+      busy ||
+      invalid ||
+      !valid ||
+      !lines.length ||
+      (payment === "manual" ? !session : !valid.demoEnabled)
+    )
+      return;
     setBusy(true);
     setError("");
     const f = new FormData(e.currentTarget);
@@ -607,7 +617,7 @@ export default function Store() {
                 <p>
                   {order.status === "unpaid"
                     ? "待店主确认线下收款，24 小时未确认将取消。"
-                    : "模拟订单已创建，未收取任何费用。"}
+                    : "模拟订单已创建，不扣款、不占库存、不实际发货。"}
                 </p>
                 <p>订单号</p>
                 <code>{order.id}</code>
@@ -619,7 +629,9 @@ export default function Store() {
             ) : checkout ? (
               <form className="checkout-form" onSubmit={submit}>
                 <p className="demo-note">
-                  此处不会自动扣款。人工订单请在线下联系店主确认。
+                  {payment === "demo"
+                    ? "模拟下单仅供体验，不占库存、不扣款、不发货。"
+                    : "人工订单将预留库存 24 小时，请在线下联系店主确认收款。"}
                 </p>
                 <label>
                   收货人
@@ -661,7 +673,9 @@ export default function Store() {
                 <label>
                   收款方式
                   <select value={payment} onChange={(e) => pay(e.target.value)}>
-                    <option value="demo">模拟支付</option>
+                    {valid?.demoEnabled && (
+                      <option value="demo">模拟支付</option>
+                    )}
                     <option value="manual" disabled={!session}>
                       人工确认收款{!session ? "（请先在首页登录）" : ""}
                     </option>
@@ -677,7 +691,13 @@ export default function Store() {
                 )}
                 <button
                   className="primary wide"
-                  disabled={busy || invalid || !valid || !lines.length}
+                  disabled={
+                    busy ||
+                    invalid ||
+                    !valid ||
+                    !lines.length ||
+                    (payment === "manual" ? !session : !valid.demoEnabled)
+                  }
                 >
                   {busy
                     ? "正在创建订单…"
@@ -784,11 +804,19 @@ export default function Store() {
                       className="primary wide"
                       disabled={invalid || !valid}
                       onClick={() => {
+                        if (!valid?.demoEnabled && !session) {
+                          setDrawer(false);
+                          view(true);
+                          return;
+                        }
                         setCheckout(true);
                         setError("");
                       }}
                     >
-                      去结算 <ArrowRight size={18} />
+                      {valid && !valid.demoEnabled && !session
+                        ? "登录后结算"
+                        : "去结算"}{" "}
+                      <ArrowRight size={18} />
                     </button>
                   </div>
                 )}

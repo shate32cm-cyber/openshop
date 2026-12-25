@@ -180,7 +180,7 @@ async function writeProduct(req: express.Request, res: express.Response) {
           .select({ id: orders.id })
           .from(orders)
           .where(
-            sql`${orders.status} in ('unpaid','pending','shipped') AND EXISTS (SELECT 1 FROM jsonb_array_elements(${orders.items}) i WHERE i->>'productId'=${id} AND coalesce(i->>'sku','')=ANY(ARRAY[${sql.join(
+            sql`${orders.affectsStock} AND ${orders.status} in ('unpaid','pending','shipped') AND EXISTS (SELECT 1 FROM jsonb_array_elements(${orders.items}) i WHERE i->>'productId'=${id} AND coalesce(i->>'sku','')=ANY(ARRAY[${sql.join(
               codes.map((code) => sql`${code}`),
               sql`,`,
             )}]))`,

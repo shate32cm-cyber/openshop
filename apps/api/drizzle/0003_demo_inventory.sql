@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "affects_stock" boolean DEFAULT true NOT NULL;

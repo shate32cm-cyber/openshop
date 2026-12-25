@@ -7,11 +7,13 @@ let server: Server,
   base: string,
   dir: string,
   db: typeof import("../src/db.js");
+let memberToken: string;
 before(async () => {
   dir = await mkdtemp(`${tmpdir()}/mall-test-`);
   process.env.DATA_DIR = dir;
   Object.assign(process.env, {
     DATABASE_URL: "",
+    ALLOW_DEMO_ORDERS: "true",
     EMS_RATE: "4.5",
     EMS_PACKING: "0",
   });
@@ -23,6 +25,17 @@ before(async () => {
   server = app.listen(0, "127.0.0.1");
   await new Promise<void>((r) => server.once("listening", r));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const login = await fetch(base + "/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "checkout",
+      password: crypto.randomUUID(),
+      register: true,
+    }),
+  });
+  assert.equal(login.status, 200);
+  memberToken = (await login.json()).token;
 });
 after(async () => {
   await new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
@@ -34,7 +47,7 @@ const customer = {
   phone: "13800000000",
   address: "测试省测试市测试路 1 号",
 };
-async function order(items: unknown) {
+async function order(items: unknown, payment: "manual" | "demo" = "manual") {
   const quote = await fetch(base + "/api/quote", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -43,8 +56,14 @@ async function order(items: unknown) {
   const expected = quote.ok ? (await quote.json()).total : 1;
   return fetch(base + "/api/orders", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(payment === "manual"
+        ? { Authorization: "Bearer " + memberToken }
+        : {}),
+    },
     body: JSON.stringify({
+      payment,
       customer,
       items,
       total: 1,
@@ -130,9 +149,16 @@ test("order status follows allowed transitions", async () => {
         Authorization: "Bearer test-only-token",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({
+        status,
+        receipt: "confirmed",
+        tracking: "EE000000001JP",
+        postage: 1450,
+      }),
     });
   assert.equal((await patch("completed")).status, 409);
+  assert.equal((await patch("shipped")).status, 409);
+  assert.equal((await patch("pending")).status, 200);
   assert.equal((await patch("shipped")).status, 200);
   assert.equal((await patch("completed")).status, 200);
   assert.equal((await patch("shipped")).status, 409);
@@ -258,6 +284,60 @@ test("SKU transactions, price snapshots, edit conflict and oversell prevention",
     [2, "12345670", "小号", 1200],
   );
 });
+test("simulated SKU checkout does not hold a variant or prevent its removal", async () => {
+  const variants = catalogInput.variants.map((v) => ({
+    ...v,
+    sku: "demo-" + v.sku,
+  }));
+  const created = await saveProduct({ ...catalogInput, variants });
+  assert.equal(created.status, 201);
+  const { id, revision } = await created.json();
+  const demo = await order(
+    [{ productId: id, sku: variants[1].sku, quantity: 1 }],
+    "demo",
+  );
+  assert.equal(demo.status, 201);
+  const result = await (
+    await fetch(base + "/api/admin/operations", {
+      headers: { authorization: "Bearer test-only-token" },
+    })
+  ).json();
+  const rows = result.inventory.filter(
+    (x: { product: string }) => x.product === id,
+  );
+  assert.deepEqual(
+    rows.map((x: { stock: number; reserved: number; revision: number }) => [
+      x.stock,
+      x.reserved,
+      x.revision,
+    ]),
+    [
+      [4, 0, revision],
+      [1, 0, revision],
+    ],
+  );
+  assert.equal(
+    (await saveProduct({ revision, variants: [variants[0]] }, id)).status,
+    200,
+  );
+  const refund = await fetch(
+    base + "/api/admin/orders/" + (await demo.json()).id,
+    {
+      method: "PATCH",
+      headers: {
+        authorization: "Bearer test-only-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ status: "refunded", restock: true }),
+    },
+  );
+  assert.equal(refund.status, 200);
+  const current = (await (await fetch(base + "/api/products")).json()).find(
+    (p: { id: string }) => p.id === id,
+  );
+  assert.equal(current.stock, 4);
+  assert.equal(current.variants.length, 1);
+});
 test("PostgreSQL migration preserves old rows", async () => {
   const { PGlite } = await import("@electric-sql/pglite");
   const { readFile } = await import("node:fs/promises");
@@ -272,6 +352,11 @@ test("PostgreSQL migration preserves old rows", async () => {
       "insert into product_skus values ('OLD-1','old','small','12345670',510,8,0); insert into orders (id,merchant_id,customer,items,total) values ('A','default','{}','[]',510)",
     );
     await pg.exec(await readFile("drizzle/0002_operations.sql", "utf8"));
+    await pg.exec(await readFile("drizzle/0003_demo_inventory.sql", "utf8"));
+    assert.deepEqual(
+      (await pg.query("select affects_stock from orders where id='A'")).rows,
+      [{ affects_stock: true }],
+    );
     assert.deepEqual(
       (
         await pg.query(

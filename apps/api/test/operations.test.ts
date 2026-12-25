@@ -125,6 +125,133 @@ test("member, permissions, receipts, refunds, report, stock, procurement and R2"
     (await call("orders", { ...sale, expected: 1 }, token)).status,
     409,
   );
+  await t.test(
+    "demo switch enforces server policy even with payment omitted",
+    async () => {
+      delete process.env.ALLOW_DEMO_ORDERS;
+      assert.equal(
+        (await ok(call("quote", { items }))).demoEnabled,
+        !external && process.env.NODE_ENV !== "production",
+      );
+      process.env.ALLOW_DEMO_ORDERS = "false";
+      assert.equal((await ok(call("quote", { items }))).demoEnabled, false);
+      for (const payment of [undefined, "demo"]) {
+        assert.equal(
+          (
+            await call("orders", {
+              ...sale,
+              payment,
+              nonce: randomUUID(),
+              affectsStock: false,
+            })
+          ).status,
+          403,
+        );
+      }
+      assert.equal((await ok(admin("orders"))).length, 0);
+    },
+  );
+  process.env.ALLOW_DEMO_ORDERS = "true";
+  await t.test(
+    "parallel demo orders leave stock, reservations and ledger unchanged throughout",
+    async () => {
+      const initial = await ok(op());
+      const month = new Date(Date.now() + 32400000).toISOString().slice(0, 7);
+      const report = () => ok(admin("report?month=" + month));
+      const original = await report();
+      const demo = {
+        ...sale,
+        payment: "demo",
+        nonce: randomUUID(),
+        affectsStock: true,
+      };
+      const [first, replay, ...others] = await Promise.all(
+        [
+          demo,
+          demo,
+          ...Array.from({ length: 4 }, () => ({
+            ...demo,
+            nonce: randomUUID(),
+          })),
+        ].map((d) => ok(call("orders", d))),
+      );
+      assert.equal(first.id, replay.id);
+      assert.equal(
+        (
+          await call("orders", {
+            ...demo,
+            items: [{ productId: "p2", quantity: 1 }],
+          })
+        ).status,
+        409,
+      );
+      assert.equal(new Set([first, ...others].map((x) => x.id)).size, 5);
+      assert.deepEqual(await ok(op()), initial);
+      const action = (id: string, status: string) =>
+        admin(
+          "orders/" + id,
+          { status, restock: true, receipt: "fake" },
+          "PATCH",
+        );
+      await ok(action(first.id, "shipped"));
+      await ok(action(first.id, "completed"));
+      await ok(action(first.id, "refunded"));
+      const results = await Promise.all([
+        action(others[0].id, "refunded"),
+        action(others[0].id, "refunded"),
+      ]);
+      assert.deepEqual(results.map((x) => x.status).sort(), [200, 409]);
+      const list = await ok(admin("orders"));
+      assert.equal(list.length, 5);
+      assert.ok(
+        list.every(
+          (o: { affectsStock: boolean; restocked: boolean }) =>
+            o.affectsStock === false && o.restocked === false,
+        ),
+      );
+      await db.execute(
+        sql`UPDATE orders SET created_at=now()-interval '25 hours' WHERE payment='demo'`,
+      );
+      const { releaseExpired } = await import("../src/sales.js");
+      await releaseExpired();
+      assert.deepEqual(await ok(op()), initial);
+      assert.deepEqual(await report(), original);
+    },
+  );
+  await t.test(
+    "only owner can release an old pending demo reservation once",
+    async () => {
+      const old = await ok(
+        call(
+          "orders",
+          { ...sale, nonce: randomUUID(), affectsStock: false },
+          token,
+        ),
+      );
+      await db.execute(
+        sql`UPDATE orders SET payment='demo',status='pending',expires=null WHERE id=${old.id}`,
+      );
+      const route = "orders/" + old.id;
+      assert.equal((await row()).reserved, 2);
+      assert.equal((await row()).stock, init.stock - 2);
+      assert.equal(
+        (await admin(route, { status: "shipped" }, "PATCH")).status,
+        409,
+      );
+      const q = { status: "refunded" };
+      assert.equal(
+        (await call("admin/" + route, q, staff, "PATCH")).status,
+        403,
+      );
+      const attempts = await Promise.all([
+        admin(route, q, "PATCH"),
+        admin(route, q, "PATCH"),
+      ]);
+      assert.deepEqual(attempts.map((x) => x.status).sort(), [200, 409]);
+      assert.equal((await row()).reserved, 0);
+      assert.equal((await row()).stock, init.stock);
+    },
+  );
   const [a, b] = await Promise.all([
     ok(call("orders", sale, token)),
     ok(call("orders", sale, token)),
